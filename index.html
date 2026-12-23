@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#11121a">
   <title>Little Plate Studio — STL Nameplates</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="./style.css">
 </head>
@@ -15,108 +14,112 @@
       <span class="brand-icon" aria-hidden="true">✿</span>
       <span><strong>little<span>plate</span></strong><small>tiny names, lovely things</small></span>
     </a>
-    <div class="topbar-actions">
-      <div class="topbar-pills"><span>✦ STL</span><span>↗ SVG</span></div>
-      <button id="share-design" class="share-design" type="button" title="Copy a link to this nameplate">↗ <span>Share design</span></button>
-    </div>
+    <button id="share-design" class="pill-button" type="button">↗ <span>Share</span></button>
   </header>
 
-  <main class="app-layout">
-    <section class="editor-column" aria-label="Nameplate editor">
-      <div id="app-status" class="status" role="status" aria-live="polite"></div>
-
-      <details class="panel" open id="names-panel">
-        <summary><span class="panel-icon lilac">Aa</span><span class="panel-title"><strong>Your names</strong><small>Each line gets its own font and style</small></span><span class="chevron"></span></summary>
-        <div class="panel-body">
-          <div id="name-list" class="name-list"></div>
-          <button id="add-name" class="add-name-button" type="button"><span>＋</span> Add another name</button>
-          <div class="layer-actions"><button id="center-names" class="soft-button" type="button">⌖ Recenter names</button><span class="micro-hint">Drag on the plate · pull a dot to resize</span></div>
-          <div id="favorite-fonts" class="favorite-fonts" hidden><span>★ SAVED FONTS</span><div id="favorite-font-chips"></div></div>
+  <main class="app">
+    <section class="stage" aria-label="Nameplate preview">
+      <div class="stage-bar">
+        <div class="segmented" role="group" aria-label="Preview mode">
+          <button type="button" data-view="edit" aria-pressed="true">Design</button>
+          <button type="button" data-view="3d" aria-pressed="false">3D preview</button>
         </div>
-      </details>
-
-      <details class="panel" open id="plate-panel">
-        <summary><span class="panel-icon mint">⬡</span><span class="panel-title"><strong>Plate shape</strong><small>Pick a base and set its size</small></span><span class="chevron"></span></summary>
-        <div class="panel-body">
-          <label class="field"><span>Shape</span>
-            <select id="shape-type" class="control">
-              <option value="circle">◯ Circle</option>
-              <option value="oval">⬭ Oval</option>
-              <option value="rounded">▢ Rounded rectangle</option>
-              <option value="rectangle">▭ Rectangle</option>
-              <option value="capsule">⬭ Capsule</option>
-              <option value="hexagon">⬡ Hexagon</option>
-              <option value="heart">♡ Heart</option>
-            </select>
-          </label>
-          <div class="field-row">
-            <label class="field" for="plate-width"><span id="width-label">Diameter</span><span class="unit-input"><input id="plate-width" class="control" type="number" value="120" min="20" max="300" step="1"><i>mm</i></span></label>
-            <label class="field" for="plate-height"><span>Height</span><span class="unit-input"><input id="plate-height" class="control" type="number" value="120" min="20" max="300" step="1"><i>mm</i></span></label>
-          </div>
-          <div class="field-row">
-            <label class="field"><span>Base thickness</span><span class="unit-input"><input id="plate-thickness" class="control" type="number" value="3" min="0.8" max="20" step="0.2"><i>mm</i></span></label>
-            <label class="field"><span>Raised text</span><span class="unit-input"><input id="text-relief" class="control" type="number" value="1" min="0.2" max="10" step="0.2"><i>mm</i></span></label>
-          </div>
-          <div class="color-row">
-            <label class="color-field"><span><i class="color-dot plate-dot"></i>Plate</span><input id="plate-color" type="color" value="#aa9af3" aria-label="Plate preview color"></label>
-            <label class="color-field"><span><i class="color-dot text-dot"></i>Text</span><input id="text-color" type="color" value="#242034" aria-label="Text preview color"></label>
-          </div>
-        </div>
-      </details>
-
-      <details class="panel" id="tips-panel">
-        <summary><span class="panel-icon gold">✦</span><span class="panel-title"><strong>Quick tips</strong><small>Move and resize each name</small></span><span class="chevron"></span></summary>
-        <div class="panel-body tips-copy">
-          <p><b>Move:</b> Drag a name in the 2D preview.</p>
-          <p><b>Resize:</b> Pull a corner dot to keep proportions, or a side dot to stretch.</p>
-          <p><b>Fonts:</b> Browse the full Google Fonts library, preview font samples, and save favorites.</p>
-        </div>
-      </details>
+        <button id="auto-arrange" class="pill-button small" type="button">✦ <span>Auto-fit</span></button>
+      </div>
+      <div class="canvas-wrap">
+        <svg id="design-canvas" tabindex="0" role="application" aria-label="Nameplate editor. Arrow keys move the selected name, plus and minus resize it."></svg>
+        <canvas id="view-3d" hidden aria-label="3D preview of the printed nameplate. Drag to rotate."></canvas>
+        <div class="canvas-loading" id="canvas-loading" role="status">Preparing your fonts…</div>
+      </div>
+      <p class="stage-hint" id="stage-hint"></p>
     </section>
 
-    <aside class="preview-column" aria-label="Live nameplate preview and downloads">
-      <div class="preview-card">
-        <div class="preview-heading"><div><p class="eyebrow">YOUR DESIGN</p><h2>Looking lovely <span class="live-indicator"></span></h2></div><span class="preview-star" aria-hidden="true">✦</span></div>
-        <div id="preview-2d" class="preview-pane">
-          <div class="canvas-wrap" id="canvas-wrap">
-            <svg id="design-canvas" role="img" aria-label="Interactive nameplate preview" viewBox="-68 -68 136 136" xmlns="http://www.w3.org/2000/svg"></svg>
-            <div class="canvas-loading" id="canvas-loading">Preparing your fonts…</div>
-          </div>
-          <div class="canvas-help"><span>✋ DRAG TO MOVE</span><span>✥ PULL HANDLES TO SIZE</span></div>
-          <div class="selection-readout" id="selection-readout"><span class="selection-dot"></span><span id="selection-name">First name selected</span><span class="readout-size" id="selection-size">5 mm</span></div>
-        </div>
-        <div class="export-grid">
-          <button id="export-stl" class="export-button stl-button" type="button"><span class="export-icon">⬡</span><span><b>Download STL</b><small>3D print file</small></span><span class="button-arrow">↗</span></button>
-          <button id="export-svg" class="export-button svg-button" type="button" disabled><span class="export-icon">⌁</span><span><b>Download SVG</b><small>Vector outline</small></span><span class="button-arrow">↗</span></button>
-        </div>
-        <p class="export-note">STL is a watertight solid · dimensions in millimeters</p>
+    <section class="controls" aria-label="Design settings">
+      <div class="tabs" role="tablist">
+        <button role="tab" type="button" id="tab-names" data-tab="names" aria-controls="panel-names" aria-selected="true">Names</button>
+        <button role="tab" type="button" id="tab-colors" data-tab="colors" aria-controls="panel-colors" aria-selected="false" tabindex="-1">Colors</button>
+        <button role="tab" type="button" id="tab-plate" data-tab="plate" aria-controls="panel-plate" aria-selected="false" tabindex="-1">Plate</button>
+        <button role="tab" type="button" id="tab-advanced" data-tab="advanced" aria-controls="panel-advanced" aria-selected="false" tabindex="-1">Advanced</button>
       </div>
-    </aside>
+
+      <div role="tabpanel" id="panel-names" aria-labelledby="tab-names" class="tab-panel">
+        <div id="name-list" class="stack"></div>
+        <button id="add-name" class="add-name-button" type="button">＋ Add another name</button>
+      </div>
+
+      <div role="tabpanel" id="panel-colors" aria-labelledby="tab-colors" class="tab-panel" hidden>
+        <div class="group"><h2>Quick pairs</h2><div id="color-pairs" class="pairs"></div></div>
+        <div class="group"><h2>Plate color</h2><div class="swatches" data-swatches="plateColor"></div></div>
+        <div class="group"><h2>Name color</h2><div class="swatches" data-swatches="textColor"></div></div>
+        <p class="note">Colors are for previewing. An STL file has no color — to print two colors, swap filament at <b data-swap-height>3 mm</b>.</p>
+      </div>
+
+      <div role="tabpanel" id="panel-plate" aria-labelledby="tab-plate" class="tab-panel" hidden>
+        <div class="group"><h2>Shape</h2><div id="shape-chips" class="shape-chips"></div></div>
+        <div class="group">
+          <h2>Size</h2>
+          <div class="stepper-field" data-field="width" data-label="Diameter" data-min="20" data-max="300" data-step="5"></div>
+          <div class="stepper-field" data-field="height" data-label="Height" data-min="20" data-max="300" data-step="5"></div>
+        </div>
+        <div class="group">
+          <h2>Thickness</h2>
+          <div class="stepper-field" data-field="thickness" data-label="Plate" data-min="0.8" data-max="20" data-step="0.5"></div>
+          <div class="stepper-field" data-field="relief" data-label="Names stick out" data-min="0.2" data-max="10" data-step="0.5"></div>
+          <p class="note" id="total-height"></p>
+        </div>
+      </div>
+
+      <div role="tabpanel" id="panel-advanced" aria-labelledby="tab-advanced" class="tab-panel" hidden>
+        <div class="group">
+          <h2>Fine-tune a name</h2>
+          <div id="advanced-picker" class="chips" role="group" aria-label="Name to fine-tune"></div>
+          <div id="advanced-fields" class="stack"></div>
+        </div>
+        <div class="group">
+          <h2>Layout</h2>
+          <div class="stepper-field" data-field="margin" data-label="Edge margin" data-min="0" data-max="30" data-step="1"></div>
+          <p class="note">Names always stay at least this far inside the edge.</p>
+        </div>
+        <div class="group">
+          <h2>More</h2>
+          <button id="export-svg" class="soft-button" type="button">Download SVG outline</button>
+          <button id="start-over" class="soft-button danger" type="button">Start over</button>
+        </div>
+      </div>
+
+      <div class="action-bar">
+        <button id="export-stl" class="stl-button" type="button"><b>Download STL</b><small id="stl-summary">3D print file</small></button>
+      </div>
+    </section>
   </main>
 
-  <dialog id="font-picker" class="font-picker">
-    <div class="font-picker-shell">
-      <header class="font-picker-header">
-        <div><p class="eyebrow">THE FONT LIBRARY</p><h2>Find your <em>type.</em></h2><small id="font-target-label">Choosing a font</small></div>
-        <button id="close-font-picker" class="close-dialog" type="button" aria-label="Close font picker">×</button>
+  <dialog id="font-picker" class="font-picker" aria-labelledby="font-title">
+    <div class="font-shell">
+      <header class="font-header">
+        <div><h2 id="font-title">Find your <em>type.</em></h2><small id="font-target-label"></small></div>
+        <button id="close-font-picker" class="icon-button" type="button" aria-label="Close font picker">×</button>
       </header>
-      <label class="font-search"><span>⌕</span><input id="font-search" type="search" placeholder="Search 1,500+ Google Fonts…" autocomplete="off"><kbd>ESC</kbd></label>
-      <div id="font-filters" class="font-filters" aria-label="Font categories">
-        <button class="filter-chip is-active" data-category="all" type="button">All fonts</button>
-        <button class="filter-chip" data-category="favorites" type="button">★ Saved</button>
-        <button class="filter-chip" data-category="sans-serif" type="button">Sans</button>
-        <button class="filter-chip" data-category="serif" type="button">Serif</button>
-        <button class="filter-chip" data-category="display" type="button">Display</button>
-        <button class="filter-chip" data-category="handwriting" type="button">Script</button>
-        <button class="filter-chip" data-category="monospace" type="button">Mono</button>
+      <input id="font-search" class="control font-search" type="search" placeholder="Search by font name…" aria-label="Search fonts" autocomplete="off" enterkeyhint="search">
+      <div id="font-filters" class="chips font-filters" role="group" aria-label="Font type">
+        <button class="chip" data-category="picks" type="button">✦ Picks</button>
+        <button class="chip" data-category="handwriting" type="button">Script</button>
+        <button class="chip" data-category="sans-serif" type="button">Sans</button>
+        <button class="chip" data-category="serif" type="button">Serif</button>
+        <button class="chip" data-category="display" type="button">Display</button>
+        <button class="chip" data-category="monospace" type="button">Mono</button>
+        <button class="chip" data-category="favorites" type="button">★ Saved</button>
+        <button class="chip" data-category="all" type="button">All</button>
       </div>
-      <div class="font-grid-wrap">
-        <div id="font-grid" class="font-grid" aria-live="polite"></div>
-        <div id="font-empty" class="font-empty" hidden>No fonts found. Try another search.</div>
+      <p id="font-count" class="font-count" aria-live="polite"></p>
+      <div class="font-scroll">
+        <div id="font-grid" class="font-grid"></div>
+        <div id="font-empty" class="note" hidden></div>
+        <div id="font-sentinel"></div>
       </div>
-      <footer class="font-picker-footer"><span id="font-count">Loading Google Fonts…</span><button id="load-more-fonts" class="soft-button" type="button" hidden>Show more ↓</button></footer>
     </div>
   </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/opentype.js@1.3.3/dist/opentype.min.js"></script>
   <script type="module" src="./script.js"></script>
