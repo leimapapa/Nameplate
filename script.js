@@ -27,17 +27,8 @@ let fontCategory = 'all';
 let fontPage = 0;
 let fontFilterResults = [];
 let fontCardObserver = null;
-let geometryWorker = null;
-let geometryRevision = 0;
-let geometryTimer = 0;
-let geometryReady = false;
-let latestStlBuffer = null;
-let webgl = null;
-let modelBuffer = null;
-let modelBounds = null;
-let modelRotation = { x: -0.55, y: -0.65 };
-let modelZoom = 3.25;
-let modelPointer = null;
+let manifoldPromise = null;
+let stlGenerating = false;
 
 function setStatus(message, isError = false) {
   const status = $('#app-status');
@@ -52,6 +43,147 @@ function readFavoriteFonts() {
     const saved = JSON.parse(localStorage.getItem(FAVORITES_KEY) || '[]');
     return new Set(Array.isArray(saved) ? saved.filter((family) => typeof family === 'string') : []);
   } catch { return new Set(); }
+}
+
+const SHARE_HASH_KEY = 'plate';
+const SHARE_MAX_ITEMS = 40;
+function sharePayload() {
+  return [1,
+    [state.shape, state.width, state.height, state.thickness, state.relief, state.plateColor, state.textColor, Math.max(0, state.items.findIndex((item) => item.id === state.active))],
+    state.items.map((item) => [item.text, item.fontFamily, item.fontWeight, item.kerning ? 1 : 0, item.tracking, item.height, item.scaleX, item.x, item.y])
+  ];
+}
+function bytesToBase64Url(bytes) {
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+function base64UrlToBytes(value) {
+  const base64 = value.replace(/-/g, '+').replace(/_/g, '/');
+  const binary = atob(base64 + '='.repeat((4 - base64.length % 4) % 4));
+  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+}
+async function readLimitedStream(stream, maxBytes) {
+  const reader = stream.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel();
+        throw new Error('This design link contains too much data.');
+      }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const result = new Uint8Array(size);
+  let offset = 0;
+  chunks.forEach((chunk) => { result.set(chunk, offset); offset += chunk.byteLength; });
+  return result;
+}
+async function encodeSharePayload(payload) {
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  if ('CompressionStream' in window) {
+    try {
+      const compressed = await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+      return `g1.${bytesToBase64Url(new Uint8Array(compressed))}`;
+    } catch { /* Older browsers can still use the compact uncompressed form. */ }
+  }
+  return `j1.${bytesToBase64Url(bytes)}`;
+}
+async function decodeSharePayload(token) {
+  if (!token || token.length > 32000) throw new Error('This design link is missing or too large.');
+  const separator = token.indexOf('.');
+  if (separator < 0) throw new Error('This design link is not recognized.');
+  const format = token.slice(0, separator);
+  const bytes = base64UrlToBytes(token.slice(separator + 1));
+  let jsonBytes = bytes;
+  if (format === 'g1') {
+    if (!('DecompressionStream' in window)) throw new Error('This browser cannot open compressed design links. Try a current version of Chrome, Edge, Firefox, or Safari.');
+    jsonBytes = await readLimitedStream(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')), 100000);
+  } else if (format !== 'j1') throw new Error('This design link uses an unsupported format.');
+  if (jsonBytes.length > 100000) throw new Error('This design link contains too much data.');
+  return JSON.parse(new TextDecoder().decode(jsonBytes));
+}
+function applySharePayload(payload) {
+  if (!Array.isArray(payload) || payload[0] !== 1 || !Array.isArray(payload[1]) || !Array.isArray(payload[2]) || !payload[2].length || payload[2].length > SHARE_MAX_ITEMS) {
+    throw new Error('This design link contains an invalid nameplate.');
+  }
+  const plate = payload[1];
+  const shapes = ['circle', 'oval', 'rounded', 'rectangle', 'capsule', 'hexagon', 'heart'];
+  const number = (value, fallback, min, max) => clamp(Number.isFinite(Number(value)) ? Number(value) : fallback, min, max);
+  const color = (value, fallback) => /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
+  const shape = shapes.includes(plate[0]) ? plate[0] : 'circle';
+  const width = number(plate[1], 120, 20, 300);
+  state.shape = shape;
+  state.width = width;
+  state.height = shape === 'circle' ? width : number(plate[2], width, 20, 300);
+  state.thickness = number(plate[3], 3, 0.8, 20);
+  state.relief = number(plate[4], 1, 0.2, 10);
+  state.plateColor = color(plate[5], '#aa9af3');
+  state.textColor = color(plate[6], '#242034');
+  state.items = payload[2].map((row, index) => {
+    if (!Array.isArray(row)) throw new Error('A name in this design link could not be read.');
+    const item = {
+      id: index === 0 ? 'first' : index === 1 ? 'middle' : `name-${index + 1}`,
+      label: index === 0 ? 'First name' : index === 1 ? 'Middle name' : `Name ${index + 1}`,
+      text: typeof row[0] === 'string' ? row[0].slice(0, 40) : '',
+      fontFamily: typeof row[1] === 'string' && row[1].trim() ? row[1].slice(0, 120) : 'ABeeZee',
+      fontWeight: number(row[2], 400, 100, 1000),
+      kerning: row[3] !== 0 && row[3] !== false,
+      tracking: number(row[4], 0, -1, 2),
+      height: number(row[5], 5, 1, 80),
+      scaleX: number(row[6], 1, 0.2, 3),
+      x: number(row[7], 0, -300, 300),
+      y: number(row[8], 0, -300, 300)
+    };
+    return item;
+  });
+  const activeIndex = Math.round(number(plate[7], 0, 0, state.items.length - 1));
+  state.active = state.items[activeIndex].id;
+  state.nextId = Math.max(3, state.items.length + 1);
+  return true;
+}
+async function restoreSharedDesignFromUrl() {
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  const token = params.get(SHARE_HASH_KEY);
+  if (!token) return '';
+  try {
+    applySharePayload(await decodeSharePayload(token));
+    return 'Shared nameplate loaded.';
+  } catch (error) {
+    return error.message || 'Could not open the shared nameplate.';
+  }
+}
+async function copyShareLink() {
+  const button = $('#share-design');
+  button.disabled = true;
+  const originalLabel = button.innerHTML;
+  button.innerHTML = '… <span>Making link</span>';
+  try {
+    const token = await encodeSharePayload(sharePayload());
+    const url = new URL(window.location.href);
+    url.hash = `${SHARE_HASH_KEY}=${token}`;
+    if (url.href.length > 32000) throw new Error('This design is too detailed for a single share link. Try removing a few name layers.');
+    window.history.replaceState(null, '', url);
+    try {
+      await navigator.clipboard.writeText(url.href);
+      setStatus('✦ Design link copied! Anyone with the link can open this plate.');
+    } catch {
+      window.prompt('Copy your nameplate link:', url.href);
+      setStatus('Your share link is ready in the address bar.');
+    }
+  } catch (error) {
+    setStatus(error.message || 'Could not create a share link.', true);
+  } finally {
+    button.disabled = false;
+    button.innerHTML = originalLabel;
+  }
 }
 function safeFilename(value) {
   return (value.trim() || 'nameplate').replace(/[^a-z0-9._-]+/gi, '-').replace(/^-+|-+$/g, '') || 'nameplate';
@@ -328,7 +460,6 @@ async function render(showLoading = true) {
     fontMetrics = nextMetrics;
     drawFromMetrics();
     $('#export-svg').disabled = false;
-    scheduleGeometryUpdate();
     setStatus('');
   } catch (error) {
     if (version === renderVersion) {
@@ -650,12 +781,16 @@ function applyFontToItem(itemId, family) {
 
 function updateShapeControls() {
   const circle = state.shape === 'circle';
+  $('#shape-type').value = state.shape;
+  $('#plate-width').value = state.width;
   $('#plate-height').disabled = circle;
   $('#width-label').textContent = circle ? 'Diameter' : 'Width';
-  if (circle) {
-    state.height = state.width;
-    $('#plate-height').value = state.width;
-  }
+  if (circle) state.height = state.width;
+  $('#plate-height').value = state.height;
+  $('#plate-thickness').value = state.thickness;
+  $('#text-relief').value = state.relief;
+  $('#plate-color').value = state.plateColor;
+  $('#text-color').value = state.textColor;
 }
 function recenterNames() {
   const gap = 6;
@@ -740,31 +875,22 @@ function moveDrag(event) {
     item.y = origin.y + point.y - dragState.start.y;
   } else {
     const { fixedX, fixedY, signX, signY } = dragState;
-    if (signX && signY) {
-      const dx = (point.x - fixedX) * signX;
-      const dy = (point.y - fixedY) * signY;
-      const factor = clamp((dx * origin.width + dy * origin.height) / (origin.width * origin.width + origin.height * origin.height), 1 / origin.height, 80 / origin.height);
-      item.scaleX = origin.scaleX;
-      item.height = clamp(origin.height * factor, 1, 80);
-      item.x = fixedX + signX * origin.width * factor / 2;
-      item.y = fixedY + signY * origin.height * factor / 2;
-    } else if (signX) {
+    if (signX) {
       const newWidth = clamp(Math.abs(point.x - fixedX), 2, 160);
-      item.scaleX = clamp((newWidth / origin.naturalWidth) * (origin.height / item.height), 0.2, 3);
+      item.scaleX = clamp(newWidth / origin.naturalWidth, 0.2, 3);
       item.x = fixedX + signX * newWidth / 2;
-    } else if (signY) {
+    }
+    if (signY) {
       const newHeight = clamp(Math.abs(point.y - fixedY), 1, 80);
       item.height = newHeight;
-      item.scaleX = clamp(origin.scaleX * origin.height / newHeight, 0.2, 3);
       item.y = fixedY + signY * newHeight / 2;
     }
   }
   const currentMetrics = fontMetrics.get(item.id);
-  if (currentMetrics) constrainItemToPlate(item, dragState.mode === 'move' ? currentMetrics : { width: origin.width * (item.height / origin.height) * (item.scaleX / origin.scaleX), height: origin.height * (item.height / origin.height) });
+  if (currentMetrics) constrainItemToPlate(item, dragState.mode === 'move' ? currentMetrics : { width: origin.naturalWidth * item.scaleX, height: item.height });
   updateNameCardValues(item);
   if (dragState.mode === 'move') {
     drawFromMetrics();
-    scheduleGeometryUpdate();
   } else {
     scheduleRender(70);
   }
@@ -775,13 +901,12 @@ function endDrag(event) {
   const wrap = $('#canvas-wrap');
   if (wrap.hasPointerCapture(event.pointerId)) wrap.releasePointerCapture(event.pointerId);
   dragState = null;
-  scheduleGeometryUpdate();
 }
 
-function buildGeometryPayload() {
+function buildGeometryPayload(metricsById = fontMetrics) {
   const names = [];
   state.items.forEach((item) => {
-    const metrics = fontMetrics.get(item.id);
+    const metrics = metricsById.get(item.id);
     if (!metrics || !item.text.trim()) return;
     const contours = commandsToContours(metrics.commands, (point) => [
       item.x + (point.x - metrics.centerX) * item.scaleX,
@@ -794,63 +919,82 @@ function buildGeometryPayload() {
     thickness: state.thickness, relief: state.relief
   };
 }
-function ensureGeometryWorker() {
-  if (geometryWorker) return geometryWorker;
-  try {
-    geometryWorker = new Worker('./geometry-worker.js', { type: 'module' });
-    geometryWorker.addEventListener('message', (event) => {
-      const data = event.data;
-      if (data.type === 'ready') {
-        geometryReady = true;
-        $('#mesh-status').textContent = 'WASM geometry ready';
-        return;
-      }
-      if (data.type === 'error') {
-        if (data.revision === -1 || data.revision === geometryRevision) {
-          $('#model-loading').hidden = true;
-          $('#model-error').hidden = false;
-          $('#model-error').textContent = data.message;
-          $('#mesh-status').textContent = 'Could not build model';
-          $('#export-stl').disabled = true;
-        }
-        return;
-      }
-      if (data.type === 'mesh') {
-        if (data.revision !== geometryRevision) return;
-        latestStlBuffer = data.stl;
-        $('#export-stl').disabled = false;
-        $('#model-loading').hidden = true;
-        $('#model-error').hidden = true;
-        $('#mesh-status').textContent = 'Live solid · ready to print';
-        $('#mesh-facets').textContent = `${data.triangles.toLocaleString()} facets`;
-        updateModelBuffer(data.geometry);
-      }
-    });
-    geometryWorker.addEventListener('error', (event) => {
-      $('#model-loading').hidden = true;
-      $('#model-error').hidden = false;
-      $('#model-error').textContent = `WASM worker error: ${event.message || 'Unknown error'}`;
-      setStatus('The 3D preview could not start. SVG export is still available.', true);
-    });
-    return geometryWorker;
-  } catch (error) {
-    setStatus(`Web Workers are unavailable: ${error.message || String(error)}`, true);
-    return null;
+async function getManifold() {
+  if (!manifoldPromise) {
+    manifoldPromise = (async () => {
+      const module = await import(`${MANIFOLD_CDN}manifold.js`);
+      const wasm = await module.default({ locateFile: (path) => `${MANIFOLD_CDN}${path}` });
+      if (typeof wasm.setup === 'function') await wasm.setup();
+      return wasm;
+    })();
   }
+  return manifoldPromise;
 }
-function scheduleGeometryUpdate() {
-  window.clearTimeout(geometryTimer);
-  const revision = ++geometryRevision;
-  latestStlBuffer = null;
-  $('#export-stl').disabled = true;
-  $('#mesh-status').textContent = geometryReady ? 'Updating solid…' : 'Loading WASM geometry…';
-  $('#mesh-facets').textContent = '…';
-  $('#model-loading').hidden = false;
-  $('#model-loading b').textContent = geometryReady ? 'Updating the 3D model…' : 'Warming up the WASM engine…';
-  geometryTimer = window.setTimeout(() => {
-    const worker = ensureGeometryWorker();
-    if (worker) worker.postMessage({ type: 'build', revision, payload: buildGeometryPayload() });
-  }, 190);
+
+function buildBinaryStl(mesh) {
+  const positions = mesh.vertProperties;
+  const indices = mesh.triVerts;
+  const stride = mesh.numProp;
+  const triangles = indices.length / 3;
+  if (!triangles || indices.length % 3) throw new Error('The geometry engine returned an invalid mesh.');
+
+  const buffer = new ArrayBuffer(84 + triangles * 50);
+  const view = new DataView(buffer);
+  const header = new TextEncoder().encode('Little Plate Studio | Manifold WASM solid mesh');
+  new Uint8Array(buffer, 0, Math.min(80, header.length)).set(header.subarray(0, 80));
+  view.setUint32(80, triangles, true);
+  let offset = 84;
+
+  for (let triangle = 0; triangle < triangles; triangle += 1) {
+    const points = [0, 1, 2].map((corner) => {
+      const index = indices[triangle * 3 + corner] * stride;
+      return [positions[index], positions[index + 1], positions[index + 2]];
+    });
+    const [a, b, c] = points;
+    const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const normal = [
+      ab[1] * ac[2] - ab[2] * ac[1],
+      ab[2] * ac[0] - ab[0] * ac[2],
+      ab[0] * ac[1] - ab[1] * ac[0]
+    ];
+    const length = Math.hypot(...normal) || 1;
+    for (let axis = 0; axis < 3; axis += 1) view.setFloat32(offset + axis * 4, normal[axis] / length, true);
+    offset += 12;
+    points.forEach((point) => {
+      for (let axis = 0; axis < 3; axis += 1) view.setFloat32(offset + axis * 4, point[axis], true);
+      offset += 12;
+    });
+    view.setUint16(offset, 0, true);
+    offset += 2;
+  }
+  return buffer;
+}
+
+async function generateStl(payload) {
+  const wasm = await getManifold();
+  const { CrossSection } = wasm;
+  const owned = [];
+  const keep = (object) => { if (object) owned.push(object); return object; };
+  try {
+    const plateSection = keep(CrossSection.evenOdd(payload.plate));
+    let solid = keep(plateSection.extrude(payload.thickness));
+    for (const name of payload.names) {
+      if (!name.contours || !name.contours.length) continue;
+      const textSection = keep(CrossSection.nonZero(name.contours));
+      if (textSection.isEmpty()) continue;
+      const raised = keep(textSection.extrude(payload.relief).translate([0, 0, payload.thickness]));
+      solid = keep(solid.add(raised));
+    }
+    if (solid.isEmpty()) throw new Error('The model is empty. Check the name outlines and plate shape.');
+    const mesh = solid.getMesh();
+    if (!mesh.triVerts || !mesh.triVerts.length) throw new Error('The geometry engine returned an empty mesh.');
+    return buildBinaryStl(mesh);
+  } finally {
+    for (let index = owned.length - 1; index >= 0; index -= 1) {
+      try { owned[index].delete(); } catch { /* A wrapper may already have been released. */ }
+    }
+  }
 }
 
 function downloadBlob(blob, filename) {
@@ -867,138 +1011,39 @@ function exportSvg() {
     downloadBlob(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), `${filename}.svg`);
   } catch (error) { setStatus(`Could not create SVG: ${error.message || String(error)}`, true); }
 }
-function exportStl() {
-  if (!latestStlBuffer) { setStatus('The 3D model is still updating. Try again in a moment.', true); return; }
-  const names = state.items.map((item) => item.text.trim()).filter(Boolean).join('-');
-  downloadBlob(new Blob([latestStlBuffer], { type: 'model/stl' }), `${safeFilename(names)}-nameplate.stl`);
-}
-
-function setPreviewMode(mode) {
-  const is3d = mode === '3d';
-  $('#preview-2d').hidden = is3d;
-  $('#preview-3d').hidden = !is3d;
-  document.querySelectorAll('[data-preview]').forEach((button) => {
-    const active = button.dataset.preview === mode;
-    button.classList.toggle('is-active', active);
-    button.setAttribute('aria-selected', String(active));
-  });
-  if (is3d) requestAnimationFrame(drawModel);
-}
-
-function createShader(gl, type, source) {
-  const shader = gl.createShader(type);
-  gl.shaderSource(shader, source); gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader) || 'Shader compilation failed.');
-  return shader;
-}
-function initWebGL() {
-  if (webgl) return webgl;
-  const canvas = $('#model-canvas');
-  const gl = canvas.getContext('webgl', { antialias: true, alpha: false, powerPreference: 'low-power' });
-  if (!gl) throw new Error('WebGL is not available in this browser.');
-  const vertexSource = `attribute vec3 aPosition; attribute vec3 aNormal; uniform mat4 uMVP; uniform mat4 uModel; varying vec3 vNormal; void main(){ gl_Position = uMVP * vec4(aPosition, 1.0); vNormal = normalize(mat3(uModel) * aNormal); }`;
-  const fragmentSource = `precision mediump float; varying vec3 vNormal; void main(){ vec3 light = normalize(vec3(-0.45, 0.65, 1.0)); float diffuse = max(dot(normalize(vNormal), light), 0.0); float shade = 0.32 + diffuse * 0.68; vec3 material = vec3(0.69, 0.62, 0.98); gl_FragColor = vec4(material * shade, 1.0); }`;
-  const program = gl.createProgram();
-  gl.attachShader(program, createShader(gl, gl.VERTEX_SHADER, vertexSource));
-  gl.attachShader(program, createShader(gl, gl.FRAGMENT_SHADER, fragmentSource));
-  gl.linkProgram(program);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) || 'Shader linking failed.');
-  const buffer = gl.createBuffer();
-  webgl = {
-    gl, canvas, program, buffer,
-    position: gl.getAttribLocation(program, 'aPosition'), normal: gl.getAttribLocation(program, 'aNormal'),
-    mvp: gl.getUniformLocation(program, 'uMVP'), model: gl.getUniformLocation(program, 'uModel'), count: 0
-  };
-  gl.enable(gl.DEPTH_TEST);
-  gl.enable(gl.CULL_FACE);
-  gl.clearColor(0.075, 0.09, 0.14, 1);
-  new ResizeObserver(() => drawModel()).observe(canvas);
-  return webgl;
-}
-function updateModelBuffer(vertices) {
+async function exportStl() {
+  if (stlGenerating) return;
+  stlGenerating = true;
+  const button = $('#export-stl');
+  const title = button.querySelector('b');
+  const originalTitle = title.textContent;
+  button.disabled = true;
+  title.textContent = 'Building STL…';
+  setStatus('Building your printable STL…');
   try {
-    const renderer = initWebGL();
-    const gl = renderer.gl;
-    gl.bindBuffer(gl.ARRAY_BUFFER, renderer.buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
-    modelBuffer = vertices;
-    renderer.count = vertices.length / 6;
-    const min = [Infinity, Infinity, Infinity]; const max = [-Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < vertices.length; i += 6) {
-      for (let axis = 0; axis < 3; axis += 1) {
-        min[axis] = Math.min(min[axis], vertices[i + axis]);
-        max[axis] = Math.max(max[axis], vertices[i + axis]);
-      }
-    }
-    modelBounds = { center: min.map((value, index) => (value + max[index]) / 2), size: max.map((value, index) => value - min[index]) };
-    $('#model-loading').hidden = true;
-    drawModel();
+    const currentMetrics = new Map();
+    await Promise.all(state.items.map(async (item) => {
+      if (!item.text.trim()) return;
+      currentMetrics.set(item.id, await buildItemMetrics(item));
+    }));
+    const payload = buildGeometryPayload(currentMetrics);
+    if (!payload.names.length) throw new Error('Add at least one name before exporting.');
+    const stlBuffer = await generateStl(payload);
+    const names = state.items.map((item) => item.text.trim()).filter(Boolean).join('-');
+    downloadBlob(new Blob([stlBuffer], { type: 'model/stl' }), `${safeFilename(names)}-nameplate.stl`);
+    setStatus('STL downloaded · dimensions are in millimeters.');
   } catch (error) {
-    $('#model-loading').hidden = true;
-    $('#model-error').hidden = false;
-    $('#model-error').textContent = error.message || String(error);
-    setStatus(`3D display error: ${error.message || String(error)}`, true);
+    setStatus(`Could not create STL: ${error.message || String(error)}`, true);
+  } finally {
+    stlGenerating = false;
+    button.disabled = false;
+    title.textContent = originalTitle;
   }
-}
-function identityMatrix() {
-  return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-}
-function multiplyMatrix(a, b) {
-  const out = new Float32Array(16);
-  for (let col = 0; col < 4; col += 1) for (let row = 0; row < 4; row += 1) {
-    out[col * 4 + row] = a[row] * b[col * 4] + a[4 + row] * b[col * 4 + 1] + a[8 + row] * b[col * 4 + 2] + a[12 + row] * b[col * 4 + 3];
-  }
-  return out;
-}
-function translateMatrix(x, y, z) { const out = identityMatrix(); out[12] = x; out[13] = y; out[14] = z; return out; }
-function scaleMatrix(s) { const out = identityMatrix(); out[0] = s; out[5] = s; out[10] = s; return out; }
-function rotateXMatrix(angle) {
-  const c = Math.cos(angle); const s = Math.sin(angle);
-  return new Float32Array([1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]);
-}
-function rotateYMatrix(angle) {
-  const c = Math.cos(angle); const s = Math.sin(angle);
-  return new Float32Array([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]);
-}
-function perspectiveMatrix(fovy, aspect, near, far) {
-  const f = 1 / Math.tan(fovy / 2); const nf = 1 / (near - far);
-  return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0]);
-}
-function drawModel() {
-  if (!modelBuffer && (!webgl || !webgl.count)) return;
-  let renderer;
-  try { renderer = initWebGL(); } catch { return; }
-  const { gl, canvas } = renderer;
-  const rect = canvas.getBoundingClientRect();
-  if (!rect.width || !rect.height) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.7);
-  const width = Math.max(1, Math.round(rect.width * dpr));
-  const height = Math.max(1, Math.round(rect.height * dpr));
-  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
-  gl.viewport(0, 0, width, height);
-  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-  if (!renderer.count || !modelBounds) return;
-  gl.useProgram(renderer.program);
-  gl.bindBuffer(gl.ARRAY_BUFFER, renderer.buffer);
-  gl.enableVertexAttribArray(renderer.position);
-  gl.enableVertexAttribArray(renderer.normal);
-  gl.vertexAttribPointer(renderer.position, 3, gl.FLOAT, false, 24, 0);
-  gl.vertexAttribPointer(renderer.normal, 3, gl.FLOAT, false, 24, 12);
-  const maxSize = Math.max(...modelBounds.size, 1);
-  const scale = 2.35 / maxSize;
-  let model = multiplyMatrix(rotateYMatrix(modelRotation.y), rotateXMatrix(modelRotation.x));
-  model = multiplyMatrix(model, scaleMatrix(scale));
-  model = multiplyMatrix(model, translateMatrix(-modelBounds.center[0], -modelBounds.center[1], -modelBounds.center[2]));
-  const view = translateMatrix(0, 0, -modelZoom);
-  const projection = perspectiveMatrix(Math.PI / 4, width / height, 0.1, 1000);
-  const mvp = multiplyMatrix(projection, multiplyMatrix(view, model));
-  gl.uniformMatrix4fv(renderer.mvp, false, mvp);
-  gl.uniformMatrix4fv(renderer.model, false, model);
-  gl.drawArrays(gl.TRIANGLES, 0, renderer.count);
 }
 
 function bindEvents() {
   setupFontCardObserver();
+  $('#share-design').addEventListener('click', copyShareLink);
   $('#name-list').addEventListener('click', (event) => {
     const select = event.target.closest('[data-select-name]');
     const pick = event.target.closest('[data-pick-font]');
@@ -1054,8 +1099,8 @@ function bindEvents() {
     if (state.shape !== 'circle') state.height = clamp(Number(event.currentTarget.value) || 20, 20, 300);
     render();
   });
-  $('#plate-thickness').addEventListener('input', (event) => { state.thickness = clamp(Number(event.currentTarget.value) || 0.8, 0.8, 20); scheduleGeometryUpdate(); });
-  $('#text-relief').addEventListener('input', (event) => { state.relief = clamp(Number(event.currentTarget.value) || 0.2, 0.2, 10); scheduleGeometryUpdate(); });
+  $('#plate-thickness').addEventListener('input', (event) => { state.thickness = clamp(Number(event.currentTarget.value) || 0.8, 0.8, 20); });
+  $('#text-relief').addEventListener('input', (event) => { state.relief = clamp(Number(event.currentTarget.value) || 0.2, 0.2, 10); });
   $('#plate-color').addEventListener('input', (event) => { state.plateColor = event.currentTarget.value; drawFromMetrics(); });
   $('#text-color').addEventListener('input', (event) => { state.textColor = event.currentTarget.value; drawFromMetrics(); });
   $('#canvas-wrap').addEventListener('pointerdown', beginDrag);
@@ -1084,40 +1129,17 @@ function bindEvents() {
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && $('#font-picker').open) $('#font-picker').close();
   });
-  document.querySelectorAll('[data-preview]').forEach((button) => button.addEventListener('click', () => setPreviewMode(button.dataset.preview)));
-
-  const canvas = $('#model-canvas');
-  canvas.addEventListener('pointerdown', (event) => {
-    modelPointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
-    canvas.setPointerCapture(event.pointerId);
-    event.preventDefault();
-  });
-  canvas.addEventListener('pointermove', (event) => {
-    if (!modelPointer || modelPointer.id !== event.pointerId) return;
-    modelRotation.y += (event.clientX - modelPointer.x) * 0.009;
-    modelRotation.x = clamp(modelRotation.x + (event.clientY - modelPointer.y) * 0.009, -1.45, 1.45);
-    modelPointer.x = event.clientX; modelPointer.y = event.clientY;
-    drawModel();
-  });
-  const endOrbit = (event) => { if (modelPointer && modelPointer.id === event.pointerId) modelPointer = null; };
-  canvas.addEventListener('pointerup', endOrbit);
-  canvas.addEventListener('pointercancel', endOrbit);
-  canvas.addEventListener('wheel', (event) => {
-    event.preventDefault();
-    modelZoom = clamp(modelZoom + event.deltaY * 0.004, 1.7, 8);
-    drawModel();
-  }, { passive: false });
 }
 
 async function init() {
+  const sharedDesignMessage = await restoreSharedDesignFromUrl();
   bindEvents();
   renderNameCards();
   updateShapeControls();
-  ensureGeometryWorker();
   try {
     await loadGoogleFonts();
     await render();
-    setStatus('');
+    setStatus(sharedDesignMessage);
   } catch (error) {
     $('#canvas-loading').hidden = true;
     setStatus(error.message || String(error), true);
