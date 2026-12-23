@@ -15,15 +15,14 @@
       <span class="brand-icon" aria-hidden="true">✿</span>
       <span><strong>little<span>plate</span></strong><small>tiny names, lovely things</small></span>
     </a>
-    <div class="topbar-pills"><span>✦ STL</span><span>↗ SVG</span><span>⌘ WASM</span></div>
+    <div class="topbar-actions">
+      <div class="topbar-pills"><span>✦ STL</span><span>↗ SVG</span></div>
+      <button id="share-design" class="share-design" type="button" title="Copy a link to this nameplate">↗ <span>Share design</span></button>
+    </div>
   </header>
 
   <main class="app-layout">
     <section class="editor-column" aria-label="Nameplate editor">
-      <div class="intro">
-        <div><p class="eyebrow">MAKE IT YOURS</p><h1>A little plate with <em>lots of personality.</em></h1></div>
-        <span class="intro-doodle" aria-hidden="true">✧</span>
-      </div>
       <div id="app-status" class="status" role="status" aria-live="polite"></div>
 
       <details class="panel" open id="names-panel">
@@ -66,11 +65,10 @@
       </details>
 
       <details class="panel" id="tips-panel">
-        <summary><span class="panel-icon gold">✦</span><span class="panel-title"><strong>Quick tips</strong><small>Move, resize, rotate the model</small></span><span class="chevron"></span></summary>
+        <summary><span class="panel-icon gold">✦</span><span class="panel-title"><strong>Quick tips</strong><small>Move and resize each name</small></span><span class="chevron"></span></summary>
         <div class="panel-body tips-copy">
           <p><b>Move:</b> Drag a name in the 2D preview.</p>
           <p><b>Resize:</b> Pull a corner dot to keep proportions, or a side dot to stretch.</p>
-          <p><b>3D:</b> Switch to Model and drag to rotate. Scroll or pinch to zoom.</p>
           <p><b>Fonts:</b> Browse the full Google Fonts library, preview font samples, and save favorites.</p>
         </div>
       </details>
@@ -79,10 +77,6 @@
     <aside class="preview-column" aria-label="Live nameplate preview and downloads">
       <div class="preview-card">
         <div class="preview-heading"><div><p class="eyebrow">YOUR DESIGN</p><h2>Looking lovely <span class="live-indicator"></span></h2></div><span class="preview-star" aria-hidden="true">✦</span></div>
-        <div class="preview-tabs" role="tablist" aria-label="Preview mode">
-          <button class="preview-tab is-active" type="button" role="tab" aria-selected="true" data-preview="2d">✎ Design</button>
-          <button class="preview-tab" type="button" role="tab" aria-selected="false" data-preview="3d">◇ 3D model <span class="wasm-tag">WASM</span></button>
-        </div>
         <div id="preview-2d" class="preview-pane">
           <div class="canvas-wrap" id="canvas-wrap">
             <svg id="design-canvas" role="img" aria-label="Interactive nameplate preview" viewBox="-68 -68 136 136" xmlns="http://www.w3.org/2000/svg"></svg>
@@ -91,22 +85,12 @@
           <div class="canvas-help"><span>✋ DRAG TO MOVE</span><span>✥ PULL HANDLES TO SIZE</span></div>
           <div class="selection-readout" id="selection-readout"><span class="selection-dot"></span><span id="selection-name">First name selected</span><span class="readout-size" id="selection-size">5 mm</span></div>
         </div>
-        <div id="preview-3d" class="preview-pane" hidden>
-          <div class="model-wrap" id="model-wrap">
-            <canvas id="model-canvas" aria-label="Interactive 3D STL preview" role="img"></canvas>
-            <div class="model-loading" id="model-loading"><span class="spinner"></span><b>Warming up the WASM engine…</b><small>The first model can take a moment to load.</small></div>
-            <div id="model-error" class="model-error" hidden></div>
-            <span class="model-axis-note">DRAG TO ROTATE · SCROLL TO ZOOM</span>
-          </div>
-          <div class="mesh-readout"><span class="mesh-dot"></span><span id="mesh-status">Waiting for geometry…</span><span id="mesh-facets" class="readout-size">—</span></div>
-        </div>
         <div class="export-grid">
-          <button id="export-stl" class="export-button stl-button" type="button" disabled><span class="export-icon">⬡</span><span><b>Download STL</b><small>3D print file</small></span><span class="button-arrow">↗</span></button>
+          <button id="export-stl" class="export-button stl-button" type="button"><span class="export-icon">⬡</span><span><b>Download STL</b><small>3D print file</small></span><span class="button-arrow">↗</span></button>
           <button id="export-svg" class="export-button svg-button" type="button" disabled><span class="export-icon">⌁</span><span><b>Download SVG</b><small>Vector outline</small></span><span class="button-arrow">↗</span></button>
         </div>
         <p class="export-note">STL is a watertight solid · dimensions in millimeters</p>
       </div>
-      <div class="mini-note"><span>✿</span> Made with a little love and a lot of letters.</div>
     </aside>
   </main>
 
